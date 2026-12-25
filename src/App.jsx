@@ -105,7 +105,7 @@ const SESSION_ID = getSessionId();
 // onto the /fetch, /parse, and /enrich requests the app already makes for
 // functional reasons — SESSION_ID is attached to those, but there is no
 // dedicated client-initiated logging call. Invisible to browser DevTools.
-const APP_VERSION = "v169";
+const APP_VERSION = "v170";
 
 // ============================================================
 //  IOC Whitelist — exact-match auto-removal from parsed results
@@ -5816,7 +5816,9 @@ export default function App() {
       // domain. Same principle as hashes: pivot/context metadata only, never
       // feeds the verdict cascade.
       if (cat === "DOMAIN") {
-        const hasStrongDomainSignal = results.kaspersky?.zone === "red" || results.kaspersky?.zone === "green"
+        // Kaspersky green is NOT a signal for domains: it means "unclassified"
+        // (the card shows it as Unknown), so it must not skip VT.
+        const hasStrongDomainSignal = results.kaspersky?.zone === "red"
           || !!results.threatfox || results.urlhaus?.status === "online" || results.otx?.whitelisted === true
           || (results.validin && (results.validin.verdict === "malicious" || results.validin.maliciousCount > 0));
         if (!hasStrongDomainSignal) {
