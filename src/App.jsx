@@ -105,7 +105,7 @@ const SESSION_ID = getSessionId();
 // onto the /fetch, /parse, and /enrich requests the app already makes for
 // functional reasons — SESSION_ID is attached to those, but there is no
 // dedicated client-initiated logging call. Invisible to browser DevTools.
-const APP_VERSION = "v170";
+const APP_VERSION = "v171";
 
 // ============================================================
 //  IOC Whitelist — exact-match auto-removal from parsed results
@@ -768,7 +768,8 @@ const parseRdapContacts = (rj) => {
   return buildDomainContacts({ contacts, registrar, nameservers, dnssec, privacyHint: /redacted|privacy/i.test(remarks) ? detectPrivacyProxy(remarks) : null, source: "rdap" });
 };
 // Parses WhoisJSON (flat registrant/admin/tech objects or contacts.{owner,admin,tech} arrays).
-const parseWhoisJsonContacts = (wj) => {
+// The worker's port-43 WHOIS lookup (whois43) returns the same shape.
+const parseWhoisJsonContacts = (wj, source = "whoisjson") => {
   if (!wj || typeof wj !== "object") return null;
   const shape = (o) => o && typeof o === "object" ? {
     name: o.name || "", org: o.organization || o.org || "",
@@ -785,7 +786,7 @@ const parseWhoisJsonContacts = (wj) => {
   const registrar = rg ? { name: rg.name || "", ianaId: rg.id || "", url: rg.url || "" } : null;
   if (rg && (rg.email || rg.phone)) contacts.push({ role: "abuse", name: "", org: "", address: "", phone: rg.phone || "", email: rg.email || "" });
   const nameservers = Array.isArray(wj.nameserver) ? wj.nameserver : Array.isArray(wj.nameservers) ? wj.nameservers : [];
-  return buildDomainContacts({ contacts, registrar, nameservers, dnssec: null, privacyHint: null, source: "whoisjson" });
+  return buildDomainContacts({ contacts, registrar, nameservers, dnssec: null, privacyHint: null, source });
 };
 
 // ============================================================
@@ -5736,6 +5737,33 @@ export default function App() {
           }
         } catch (e) { console.warn("Enrich RDAP failed:", e.message); }
         } // end if (!isIP)
+
+        // ---- Layer 2b: WHOIS over port 43 (free, no key) ----
+        // Same trigger as WhoisJSON below and runs first, so the keyed WhoisJSON
+        // quota is only spent when the registry's own WHOIS has no date either.
+        // A "not found" here never marks a domain unregistered: only an
+        // authoritative RDAP 404 does that.
+        if (!isIP && (!results.domainReg || results.domainReg.state === "unregistered" || (results.domainReg.state === "active" && results.domainReg.ageDays == null))) {
+          try {
+            const baseDomain = registrableDomain(rdapTarget);
+            const w4 = await callEnrich("whois43", null, null, baseDomain);
+            if (!results.domainContacts) {
+              const dc4 = parseWhoisJsonContacts(w4, "whois43");
+              if (dc4) results.domainContacts = { ...dc4, domain: baseDomain };
+            }
+            const cd = w4?.created ? new Date(`${w4.created}T00:00:00Z`) : null;
+            if (cd && !isNaN(cd)) {
+              const statusArr = Array.isArray(w4.status) ? w4.status.filter((x) => typeof x === "string" && /^[a-zA-Z]/.test(x)).slice(0, 4) : [];
+              results.domainReg = {
+                date: w4.created,
+                ageDays: (Date.now() - cd.getTime()) / 86400000,
+                status: statusArr.length ? statusArr.join(", ") : (results.domainReg?.status || null),
+                state: "active",
+                source: "whois43",
+              };
+            }
+          } catch (e) { console.warn("Enrich WHOIS (port 43) failed:", e.message); }
+        }
 
         // ---- Layer 3: WhoisJSON fallback ----
         // Only fires when Layer 1 (RDAP) produced no registration date AND
@@ -11612,7 +11640,7 @@ export default function App() {
                                           <Copy size={11} /> {copied === `${eKey}::reg::abuse-report` ? "Copied!" : "Copy abuse report"}
                                         </button>
                                         <span style={{ color: "#a29bc2" }}>
-                                          via {dc.source === "whoisjson" ? "WhoisJSON" : "RDAP"}{dc.redacted ? " · some fields redacted" : ""}
+                                          via {dc.source === "whoisjson" ? "WhoisJSON" : dc.source === "whois43" ? "WHOIS" : "RDAP"}{dc.redacted ? " · some fields redacted" : ""}
                                         </span>
                                       </div>
                                     </div>
